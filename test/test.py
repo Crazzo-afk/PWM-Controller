@@ -31,7 +31,7 @@ async def test_pwm_duty(dut):
     dut.rst_n.value = 1
     await ClockCycles(dut.clk, 2)
 
-    # Prescaler 0, and a distinct duty per channel (written before EN)
+    # Prescaler 0
     await write_reg(dut, REG_PRE, 0, 0)
     duties = [0, 64, 128, 256, 512, 768, 900, 1000]
     for ch, d in enumerate(duties):
