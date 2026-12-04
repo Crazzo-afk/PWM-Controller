@@ -14,10 +14,17 @@ module tt_um_pwm_8ch_10b (
     assign uio_out[6:0] = 7'b0;
 
     wire [2:0] ch    = uio_in[2:0];
-    wire [1:0] reg_sel   = uio_in[4:3];  // 00: duty[7:0], 01: duty[9:8], 10: prescaler[3:0]
+    wire [1:0] reg_sel   = uio_in[4:3];  // 00: duty[7:0], 01: duty[9:8], 10: prescaler[7:0]
     wire       wr_raw    = uio_in[5];
-    wire       en = uio_in[6];
-    wire _unused = &{ena, uio_in[7], ui_in[7:4], 1'b0};
+    wire       en_raw    = uio_in[6];
+
+    // Enable synchronizer (inputs may come from an unrelated clock domain)
+    reg [1:0] en_sync;
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n) en_sync <= 2'b00;
+        else        en_sync <= {en_sync[0], en_raw};
+    wire en = en_sync[1];
+    wire _unused = &{ena, uio_in[7], 1'b0};
 
     // Write-enable synchronizer + rising-edge detect
     reg [2:0] wr_sync;
@@ -26,13 +33,19 @@ module tt_um_pwm_8ch_10b (
         else        wr_sync <= {wr_sync[1:0], wr_raw};
     wire wr_pulse = (wr_sync[2:1] == 2'b01);
 
-    // Duty storage: no reset (smaller flops). Write every channel before enabling.
+    // Duty storage: reset to 0 so the outputs are defined (low) after reset
     reg [7:0] duty_lo [0:7];
     reg [1:0] duty_hi [0:7];
-    reg [3:0] pre_reg;
+    reg [7:0] pre_reg;
 
-    always @(posedge clk) begin
-        if (wr_pulse) begin
+    integer i;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            for (i = 0; i < 8; i = i + 1) begin
+                duty_lo[i] <= 8'd0;
+                duty_hi[i] <= 2'd0;
+            end
+        end else if (wr_pulse) begin
             case (reg_sel)
                 2'b00: duty_lo[ch] <= ui_in;
                 2'b01: duty_hi[ch] <= ui_in[1:0];
@@ -41,33 +54,34 @@ module tt_um_pwm_8ch_10b (
         end
     end
     always @(posedge clk or negedge rst_n)
-        if (!rst_n)                          pre_reg <= 4'd0;
-        else if (wr_pulse && reg_sel == 2'b10) pre_reg <= ui_in[3:0];
+        if (!rst_n)                          pre_reg <= 8'd0;
+        else if (wr_pulse && reg_sel == 2'b10) pre_reg <= ui_in[7:0];
 
     // Scan counter, prescaler, PWM counter
     reg [2:0] scan;
-    reg [3:0] pre_cnt;
+    reg [7:0] pre_cnt;
     reg [9:0] pwm_cnt;
     wire slot_end = (scan == 3'd7);
-    wire pwm_tick = slot_end && (pre_cnt == pre_reg);
+    wire pre_hit  = (pre_cnt >= pre_reg);
+    wire pwm_tick = slot_end && pre_hit;
 
     always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         scan    <= 3'd0;
-        pre_cnt <= 4'd0;
+        pre_cnt <= 8'd0;
         pwm_cnt <= 10'd0;
     end else if (!en) begin
         scan    <= 3'd0;
-        pre_cnt <= 4'd0;
+        pre_cnt <= 8'd0;
         pwm_cnt <= 10'd0;
     end else begin
         scan <= scan + 3'd1;
         if (slot_end) begin
-            if (pre_cnt == pre_reg) begin
-                pre_cnt <= 4'd0;
+            if (pre_hit) begin
+                pre_cnt <= 8'd0;
                 pwm_cnt <= pwm_cnt + 10'd1;
             end else begin
-                pre_cnt <= pre_cnt + 4'd1;
+                pre_cnt <= pre_cnt + 8'd1;
             end
         end
     end
